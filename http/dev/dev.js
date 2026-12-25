@@ -2,8 +2,8 @@ var socket = io()
 var playerState = {}
 var timeLastStateUpdate = 0
 var timerPlayback = null
-var libraryHistory = []
-var playlistHistory = []
+var libraryHistory = new Array()
+var playlistHistory = new Array()
 var nLibraryHistoryPosition = 0
 var nPlaylistHistoryPosition = 0
 
@@ -87,9 +87,9 @@ socket.on('connect', function () {
 })
 
 socket.on('disconnect', function () {
-  libraryHistory = []
+  libraryHistory = new Array()
   nLibraryHistoryPosition = 0
-  playlistHistory = []
+  playlistHistory = new Array()
   nPlaylistHistoryPosition = 0
   clearPlayQueue()
   // clearBrowseView();
@@ -159,6 +159,11 @@ socket.on('pushUpdaterChannel', (data) => {
   populateUpdateChannelDropdown(data)
 })
 
+socket.on('pushUpdaterChannelError', (data) => {
+  alert(data)
+  socket.emit('getUpdaterChannel', '')
+})
+
 // Define internal functions ----------------------------------------------
 function clearConsole() {
   var nodeConsole = document.getElementById('console')
@@ -178,17 +183,17 @@ function showSerialConsole() {
 }
 
 function enableControls() {
-  const arrayWebsocketControls = document.getElementsByClassName('control-websocket')
+  arrayWebsocketControls = document.getElementsByClassName('control-websocket')
 
-  for (let i = 0; i < arrayWebsocketControls.length; i++) {
+  for (i = 0; i < arrayWebsocketControls.length; i++) {
     arrayWebsocketControls[i].disabled = false
   }
 }
 
 function disableControls() {
-  const arrayWebsocketControls = document.getElementsByClassName('control-websocket')
+  arrayWebsocketControls = document.getElementsByClassName('control-websocket')
 
-  for (let i = 0; i < arrayWebsocketControls.length; i++) {
+  for (i = 0; i < arrayWebsocketControls.length; i++) {
     arrayWebsocketControls[i].disabled = true
   }
 }
@@ -342,9 +347,9 @@ function populateUpdateChannelDropdown(data) {
     dropdown.value = data.currentChannel
   }
 
-  dropdown.addEventListener('change', function () {
+  dropdown.onchange = function () {
     setChannel(this.value)
-  })
+  }
 }
 
 function setChannel(channel) {
@@ -353,6 +358,17 @@ function setChannel(channel) {
     return false
   }
 
-  socket.emit('setUpdaterChannel', channel)
+  if (channel === 'alpha') {
+    const password = prompt(
+      'Alpha builds are internal only and password protected, because they can leave the device unable to boot or update. Enter the password to continue.'
+    )
+    if (!password) {
+      socket.emit('getUpdaterChannel', '')
+      return false
+    }
+    socket.emit('setUpdaterChannel', {channel: channel, password: password})
+  } else {
+    socket.emit('setUpdaterChannel', channel)
+  }
   console.log(`Updater channel set to: ${channel}`)
 }

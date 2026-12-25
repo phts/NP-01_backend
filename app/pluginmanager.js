@@ -9,6 +9,8 @@ var libQ = require('kew')
 var http = require('http')
 var exec = require('child_process').exec
 var execSync = require('child_process').execSync
+var execFile = require('child_process').execFile
+var execFileSync = require('child_process').execFileSync
 var Tail = require('tail').Tail
 var compareVersions = require('compare-versions')
 var unirest = require('unirest')
@@ -795,7 +797,35 @@ PluginManager.prototype.checkRequiredConfigurationParameters = function (require
   configJson.save()
 }
 
+PluginManager.prototype.queueInstallTask = function (task) {
+  var self = this
+
+  self.installsPending = (self.installsPending || 0) + 1
+  if (self.installsPending > 1) {
+    self.logger.info('An install is already running, queueing this one')
+    self.pushMessage('installPluginStatus', {
+      progress: 5,
+      message: self.coreCommand.getI18nString('PLUGINS.WAITING_FOR_RUNNING_INSTALL'),
+      title: self.coreCommand.getI18nString('PLUGINS.INSTALLING_PLUGIN'),
+    })
+  }
+
+  var run = (self.installChain || libQ.resolve()).then(task, task)
+  var release = function () {
+    self.installsPending--
+  }
+  self.installChain = run.then(release, release)
+
+  return run
+}
+
 PluginManager.prototype.installPlugin = function (url) {
+  var self = this
+
+  return self.queueInstallTask(self.doInstallPlugin.bind(self, url))
+}
+
+PluginManager.prototype.doInstallPlugin = function (url) {
   var self = this
   var defer = libQ.defer()
   var modaltitle = self.coreCommand.getI18nString('PLUGINS.INSTALLING_PLUGIN')
@@ -811,9 +841,9 @@ PluginManager.prototype.installPlugin = function (url) {
   advancedlog = currentMessage
 
   if (droppedFile == url) {
-    downloadCommand = "/usr/bin/wget -O /tmp/downloaded_plugin.zip '" + url + "'"
+    downloadCommand = ['/usr/bin/wget', '-O', '/tmp/downloaded_plugin.zip', '--', url]
   } else {
-    downloadCommand = '/bin/mv /tmp/plugins/' + droppedFile + ' /tmp/downloaded_plugin.zip'
+    downloadCommand = ['/bin/mv', '/tmp/plugins/' + droppedFile, '/tmp/downloaded_plugin.zip']
     manuallyInstalledPlugin = true
   }
 
@@ -824,7 +854,7 @@ PluginManager.prototype.installPlugin = function (url) {
     advancedLog: advancedlog,
   })
 
-  exec(downloadCommand, function (error, stdout, stderr) {
+  execFile(downloadCommand[0], downloadCommand.slice(1), function (error, stdout, stderr) {
     if (error !== null) {
       currentMessage = 'Cannot download file ' + url + ' - ' + error
       self.logger.info(currentMessage)
@@ -1022,6 +1052,12 @@ PluginManager.prototype.installPlugin = function (url) {
 
 PluginManager.prototype.updatePlugin = function (data) {
   var self = this
+
+  return self.queueInstallTask(self.doUpdatePlugin.bind(self, data))
+}
+
+PluginManager.prototype.doUpdatePlugin = function (data) {
+  var self = this
   var defer = libQ.defer()
   var modaltitle = self.coreCommand.getI18nString('PLUGINS.UPDATING_PLUGIN')
   var advancedlog = ''
@@ -1036,9 +1072,9 @@ PluginManager.prototype.updatePlugin = function (data) {
   advancedlog = currentMessage
 
   if (droppedFile == url) {
-    downloadCommand = "/usr/bin/wget -O /tmp/downloaded_plugin.zip '" + url + "'"
+    downloadCommand = ['/usr/bin/wget', '-O', '/tmp/downloaded_plugin.zip', '--', url]
   } else {
-    downloadCommand = '/bin/mv /tmp/plugins/' + droppedFile + ' /tmp/downloaded_plugin.zip'
+    downloadCommand = ['/bin/mv', '/tmp/plugins/' + droppedFile, '/tmp/downloaded_plugin.zip']
   }
 
   self.pushMessage('installPluginStatus', {
@@ -1048,7 +1084,7 @@ PluginManager.prototype.updatePlugin = function (data) {
     advancedLog: advancedlog,
   })
 
-  exec(downloadCommand, function (error, stdout, stderr) {
+  execFile(downloadCommand[0], downloadCommand.slice(1), function (error, stdout, stderr) {
     if (error !== null) {
       currentMessage = 'Cannot download file ' + url + ' - ' + error
       self.logger.info(currentMessage)
@@ -1275,15 +1311,21 @@ PluginManager.prototype.unzipPackage = function () {
     fs.ensureDirSync(extractFolder)
   } catch (e) {}
 
-  exec('/usr/bin/miniunzip -o /tmp/downloaded_plugin.zip -d ' + extractFolder, {maxBuffer: 816000}, function (error) {
-    if (error !== null) {
-      defer.reject(new Error('Error unzipping plugin: ' + error))
-    } else {
-      defer.resolve(extractFolder)
-    }
+  execFile(
+    '/usr/bin/miniunzip',
+    ['-o', '/tmp/downloaded_plugin.zip', '-d', extractFolder],
+    {maxBuffer: 816000},
+    function (error, stdout) {
+      if (error !== null) {
+        var reason = String(stdout).trim().split('\n').pop()
+        defer.reject(new Error('Error unzipping plugin: ' + error + ' ' + reason))
+      } else {
+        defer.resolve(extractFolder)
+      }
 
-    self.rmDir('/tmp/downloaded_plugin.zip')
-  })
+      self.rmDir('/tmp/downloaded_plugin.zip')
+    }
+  )
 
   return defer.promise
 }
@@ -1298,9 +1340,10 @@ PluginManager.prototype.checkPluginDependencies = function (folder) {
   var package_json = self.getPackageJson(folder)
 
   try {
-    var native_modules = execSync(
-      `find ${folder}/node_modules -name obj.target -prune -false -o -type f -name "*.node" 2>/dev/null`,
-      {encoding: 'utf8'}
+    var native_modules = execFileSync(
+      'find',
+      [folder + '/node_modules', '-name', 'obj.target', '-prune', '-false', '-o', '-type', 'f', '-name', '*.node'],
+      {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']}
     )
       .split('\n')
       .filter((n) => n)
@@ -1412,7 +1455,7 @@ PluginManager.prototype.renameFolder = function (folder) {
 
   var newFolderName = self.pluginPath[1] + name
 
-  exec('/bin/mv ' + folder + ' ' + newFolderName, function (error, stdout, stderr) {
+  execFile('/bin/mv', [folder, newFolderName], function (error, stdout, stderr) {
     if (error !== null) {
       self.logger.error('Error renaming plugin folder: ' + error)
       defer.reject(error)
@@ -1439,7 +1482,7 @@ PluginManager.prototype.moveToCategory = function (folder) {
 
   fs.remove(newFolderName + '/' + name, function () {
     self.createFolder(newFolderName).then(
-      exec('/bin/mv ' + folder + ' ' + newFolderName, function (error, stdout, stderr) {
+      execFile('/bin/mv', [folder, newFolderName], function (error, stdout, stderr) {
         if (error !== null) {
           self.logger.error('Error moving plugin folder: ' + error)
           defer.reject(error)
@@ -1485,8 +1528,9 @@ PluginManager.prototype.executeInstallationScript = function (folder) {
       defer.reject(new Error())
     } else {
       self.logger.info('Executing install.sh')
-      exec(
-        'echo volumio | sudo -S sh ' + installScript + ' > /tmp/installog',
+      execFile(
+        '/bin/sh',
+        ['-c', 'echo volumio | sudo -S sh "$1" > /tmp/installog', 'sh', installScript],
         {uid: 1000, gid: 1000, maxBuffer: 2024000},
         function (error, stdout, stderr) {
           if (error !== undefined && error !== null) {
@@ -1515,8 +1559,9 @@ PluginManager.prototype.executeUninstallationScript = function (category, name) 
       defer.reject(new Error())
     } else {
       self.logger.info('Executing uninstall.sh')
-      exec(
-        'echo volumio | sudo -S sh ' + installScript + ' > /tmp/installog',
+      execFile(
+        '/bin/sh',
+        ['-c', 'echo volumio | sudo -S sh "$1" > /tmp/installog', 'sh', installScript],
         {uid: 1000, gid: 1000, maxBuffer: 2024000},
         function (error, stdout, stderr) {
           if (error !== undefined && error !== null) {
@@ -1723,7 +1768,14 @@ PluginManager.prototype.removePluginFromConfiguration = function (category, name
   self.corePlugins.remove(key)
 
   try {
-    execSync('/bin/rm -rf /data/configuration/' + category + '/' + name, {uid: 1000, gid: 1000, encoding: 'utf8'})
+    if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(category) || !/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(name)) {
+      throw new Error('invalid plugin category or name')
+    }
+    execFileSync('/bin/rm', ['-rf', '/data/configuration/' + category + '/' + name], {
+      uid: 1000,
+      gid: 1000,
+      encoding: 'utf8',
+    })
     execSync('/bin/sync', {uid: 1000, gid: 1000, encoding: 'utf8'})
     self.logger.info('Successfully removed ' + name + ' configuration files')
   } catch (e) {
@@ -2308,6 +2360,9 @@ PluginManager.prototype.translateMyMusicPluginString = function (pluginPrettyNam
       break
     case 'UPNP Renderer':
       return self.coreCommand.getI18nString('MUSIC_SOURCES.UPNP_RENDERER')
+      break
+    case 'CD Playback and Ripping':
+      return self.coreCommand.getI18nString('MUSIC_SOURCES.CD_PLAYBACK_AND_RIPPING')
       break
     case 'Music Metadata Discovery':
       return self.coreCommand.getI18nString('MUSIC_SOURCES.MUSIC_METADATA_DISCOVERY')

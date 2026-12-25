@@ -6,7 +6,7 @@ var S = require('string');
 var fs = require('fs-extra');
 var exec = require('child_process').exec;
 var execSync = require('child_process').execSync;
-var apiKey = '4cb074e4b8ec4ee9ad3eb37d6f7eb240';
+var execFile = require('child_process').execFile;
 var diskCache = true;
 var variant = 'none';
 const { v4: uuidv4 } = require('uuid');
@@ -169,22 +169,22 @@ var searchOnline = function (defer, web) {
             if (err) {
               defer.reject(new Error(err));
             } else {
+              try {
+                var current = fs.readJsonSync(infoPath, {throws: false}) || {};
+                current[resolution] = diskFileName;
+                fs.writeJsonSync(infoPath, current);
+              } catch (e) {
+                console.log('Error in writing albumart JSON file: ' + e);
+              }
               setTimeout(function () {
                 defer.resolve(folder + diskFileName);
               }, 500);
             }
           });
-
-          infoJson[resolution] = diskFileName;
         } else {
           defer.reject(new Error('No albumart URL'));
           return defer.promise;
         }
-      }
-      try {
-        fs.writeJsonSync(infoPath, infoJson);
-      } catch (e) {
-        console.log('Error in writing albumart JSON file: ' + e);
       }
     });
   } else {
@@ -284,14 +284,12 @@ var searchMeta = function (defer, coverFolder, web, meta) {
         return searchOnline(defer, web);
       } else {
         if (stats.isFile() && (fileName.endsWith('.mp3') || fileName.endsWith('.flac') || fileName.endsWith('.aif'))) {
-          var cmd = '/usr/bin/exiftool "' + fileName + '" | grep Picture';
-          exec(cmd, {uid: 1000, gid: 1000}, function (error, stdout, stderr) {
+          execFile('/usr/bin/exiftool', [fileName], {uid: 1000, gid: 1000, maxBuffer: 64 * 1024 * 1024}, function (error, stdout, stderr) {
             if (error) {
               return searchOnline(defer, web);
             } else {
-              if (stdout.length > 0) {
+              if (stdout.indexOf('Picture') >= 0) {
                 var metaCacheFile = mountMetadataFolder + '/' + coverFolder + '/metadata.jpeg';
-                var extract = '/usr/bin/exiftool -b -Picture "' + fileName + '" > "' + metaCacheFile + '"';
 
                 try {
                   fs.ensureFileSync(metaCacheFile);
@@ -299,7 +297,14 @@ var searchMeta = function (defer, coverFolder, web, meta) {
                   console.log('ERROR: Cannot create metadata albumart folder: ' + e);
                 }
 
-                exec(extract, {uid: 1000, gid: 1000, encoding: 'utf8'}, function (error, stdout, stderr) {
+                execFile('/usr/bin/exiftool', ['-b', '-Picture', fileName], {uid: 1000, gid: 1000, encoding: 'buffer', maxBuffer: 64 * 1024 * 1024}, function (error, stdout, stderr) {
+                  if (!error) {
+                    try {
+                      fs.writeFileSync(metaCacheFile, stdout);
+                    } catch (e) {
+                      error = e;
+                    }
+                  }
                   if (error) {
                     return searchOnline(defer, web);
                   } else {
@@ -624,6 +629,50 @@ var sanitizeUri = function (uri) {
   return uri.replace('music-library/', '').replace('mnt/', '');
 };
 
+var readFileOrEmpty = function (path) {
+  var defer = Q.defer();
+  fs.readFile(path, 'utf8', function (err, data) {
+    defer.resolve(err ? '' : data);
+  });
+  return defer.promise;
+};
+
+var deviceUserAgent = Q.all([
+  readFileOrEmpty('/etc/os-release'),
+  readFileOrEmpty('/sys/class/net/eth0/address'),
+  readFileOrEmpty('/data/configuration/system_controller/system/config.json')
+]).then(function (files) {
+  var release = {};
+  files[0].split('\n').forEach(function (line) {
+    var match = line.match(/^VOLUMIO_(\w+)="?([^"]*)"?$/);
+    if (match) {
+      release[match[1]] = match[2];
+    }
+  });
+  var systemConfig = {};
+  try {
+    systemConfig = JSON.parse(files[2]);
+  } catch (e) {}
+  var id;
+  if (files[1]) {
+    id = require('crypto').createHash('md5').update(files[1]).digest('hex');
+  } else {
+    id = (systemConfig.uuid && systemConfig.uuid.value) || '0000000000000000000000000';
+  }
+  var device = {
+    arch: release.ARCH || 'unknown',
+    variant: release.VARIANT || variant,
+    hash: release.HASH || '000000000000000000000000000000000000000000',
+    hardware: release.HARDWARE,
+    id: id,
+    name: (systemConfig.playerName && systemConfig.playerName.value) || 'none',
+    version: release.VERSION
+  };
+  return Object.keys(device).map(function (key) {
+    return key + '=' + encodeURIComponent(device[key] || '');
+  }).join('&');
+});
+
 // Included this code as an effort to reduce dependencies
 // Original code at https://github.com/lacymorrow/album-art/tree/66755c918ece5093cf32d49f6263144f6669d695
 // Copyright MIT © Lacy Morrow https://lacymorrow.github.io/
@@ -640,12 +689,17 @@ var retrieveAlbumart = function (artist, album, size, cb) {
     size = null;
   }
 
+  var data = '';
+  var https = require('https');
+  var artist = artist.replace('&', 'and');
+  var url;
   if (album === null) {
-    var data = '';
-    var https = require('https');
-    var artist = artist.replace('&', 'and');
-    var url = 'https://meta.volumio.org' + encodeURI('/metas/v1/getDatas?mode=artistArt&artist=' + artist + '&variant=' + variant);
-    https.get(url, function (resp) {
+    url = 'https://meta.volumio.org' + encodeURI('/metas/v1/getDatas?mode=artistArt&artist=' + artist);
+  } else {
+    url = 'https://meta.volumio.org/metas/v1/getDatas?mode=albumArt&artist=' + encodeURIComponent(artist) + '&album=' + encodeURIComponent(album) + '&size=' + encodeURIComponent(size || '');
+  }
+  deviceUserAgent.then(function (userAgent) {
+    https.get(url, {headers: {'User-Agent': userAgent}}, function (resp) {
       resp.on('data', function (chunk) {
         data += chunk;
       });
@@ -663,54 +717,15 @@ var retrieveAlbumart = function (artist, album, size, cb) {
           cb('Error: No image found.', '');
         }
       });
-    }).on('error', function (e) {
-      return cb('Got error: ' + e.message);
-    });
-  } else {
-    var data = '';
-    var sizes = ['small', 'medium', 'large', 'extralarge', 'mega'];
-    var method = (album === null) ? 'artist' : 'album';
-    var http = require('http');
-    var artist = artist.replace('&', 'and');
-    var options = {
-      host: 'ws.audioscrobbler.com',
-      port: 80,
-      path: encodeURI('/2.0/?format=json&api_key=' + apiKey + '&method=' + method + '.getinfo&artist=' + artist + '&album=' + album)
-    };
-    http.get(options, function (resp) {
-      resp.on('data', function (chunk) {
-        data += chunk;
-      });
-      resp.on('end', function () {
-        try {
-          var json = JSON.parse(data);
-        } catch (e) {
-          return cb('JSON Error: ' + e, '');
-        }
-
-        if (typeof (json.error) !== 'undefined') {
-          // Error
-          return cb('JSON Error: ' + json.message, '');
-        } else if (sizes.indexOf(size) !== -1 && json[method] && json[method].image) {
-          // Return image in specific size
-          json[method].image.forEach(function (e, i) {
-            if (e.size === size) {
-              cb(null, e['#text']);
-            }
-          });
-        } else if (json[method] && json[method].image) {
-          // Return largest image
-          var i = json[method].image.length - 2;
-          cb(null, json[method].image[i]['#text']);
-        } else {
-          // No image art found
-          cb('Error: No image found.', '');
-        }
+      resp.on('error', function (e) {
+        return cb('Got error: ' + e.message);
       });
     }).on('error', function (e) {
       return cb('Got error: ' + e.message);
     });
-  }
+  }).fail(function (e) {
+    return cb('Got error: ' + e.message);
+  });
 };
 
 var download = function (uri, dest, cb) {
@@ -721,18 +736,32 @@ var download = function (uri, dest, cb) {
   }
   var protocol = parsed.protocol.slice(0, -1);
 
+  var done = false;
+  var finish = function (err) {
+    if (done) return;
+    done = true;
+    if (err) {
+      fs.remove(dest, function () {});
+    }
+    cb(err);
+  };
+
   var request = require(protocol).get(uri, function (response) {
     if (response.statusCode >= 200 && response.statusCode < 300) {
-      var file = fs.createWriteStream(dest);
-      response.pipe(file);
-      file.on('finish', function () {
-        file.close(cb);
+      require('stream').pipeline(response, fs.createWriteStream(dest), function (err) {
+        finish(err && 'Error: Cannot download album art from ' + uri + ': ' + err.message);
       });
     } else if (response.headers.location) {
+      response.resume();
+      done = true;
       download(response.headers.location, dest, cb);
     } else {
-      cb(response.statusMessage);
+      response.resume();
+      finish(response.statusMessage);
     }
+  });
+  request.on('error', function (err) {
+    finish('Error: Cannot download album art from ' + uri + ': ' + err.message);
   });
 };
 

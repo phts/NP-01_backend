@@ -972,6 +972,22 @@ function InterfaceWebUI(context) {
       } else console.log('Error on returning wireless networks')
     })
 
+    connWebSocket.on('forgetWirelessNetwork', function (data) {
+      var selfConnWebSocket = this
+
+      var returnedData = self.commandRouter.executeOnPlugin(
+        'system_controller',
+        'network',
+        'forgetWirelessNetwork',
+        data
+      )
+      if (returnedData != undefined) {
+        returnedData.then(function (result) {
+          selfConnWebSocket.emit('pushForgetWirelessNetwork', result)
+        })
+      } else console.log('Error on forgetting wireless network')
+    })
+
     connWebSocket.on('getWirelessNetworksCache', function () {
       var selfConnWebSocket = this
 
@@ -1792,6 +1808,24 @@ function InterfaceWebUI(context) {
       selfConnWebSocket.emit('pushWizard', {openWizard: showWizard})
     })
 
+    connWebSocket.on('getWifiCountry', function () {
+      var selfConnWebSocket = this
+      var empty = {country: null, countries: []}
+
+      var wifiCountry = self.commandRouter.executeOnPlugin('system_controller', 'network', 'getWifiCountry', '')
+      if (wifiCountry) {
+        wifiCountry
+          .then(function (data) {
+            selfConnWebSocket.emit('pushWifiCountry', data)
+          })
+          .fail(function () {
+            selfConnWebSocket.emit('pushWifiCountry', empty)
+          })
+      } else {
+        selfConnWebSocket.emit('pushWifiCountry', empty)
+      }
+    })
+
     connWebSocket.on('runFirstConfigWizard', function () {
       var selfConnWebSocket = this
       self.commandRouter.executeOnPlugin('miscellanea', 'wizard', 'openWizard', '')
@@ -2269,10 +2303,41 @@ function InterfaceWebUI(context) {
       })
     })
 
+    // Broadcast, not an answer to the asking socket: changing the update
+    // channel changes it for the device, so every client showing it is now
+    // wrong. Nothing used to be emitted at all — not even back to the caller —
+    // so a UI learnt the new channel only by asking again at its next
+    // reconnect, and Nova's channel-aware update check went on reading the old
+    // channel's manifest until then.
+    //
+    // After the set resolves, never before: setUpdaterChannel writes the flag
+    // file through exec, so reading the channel back any earlier races the
+    // write and broadcasts the value that is on its way out.
     connWebSocket.on('setUpdaterChannel', function (data) {
       var selfConnWebSocket = this
+      var setChannel = self.commandRouter.executeOnPlugin('system_controller', 'system', 'setUpdaterChannel', data)
 
-      self.commandRouter.executeOnPlugin('system_controller', 'system', 'setUpdaterChannel', data)
+      if (setChannel === undefined) {
+        return
+      }
+
+      setChannel
+        .then(
+          function () {
+            return self.commandRouter.executeOnPlugin('system_controller', 'system', 'getUpdaterChannel', '')
+          },
+          function (error) {
+            selfConnWebSocket.emit('pushUpdaterChannelError', error.message || String(error))
+          }
+        )
+        .then(function (updaterChannel) {
+          if (updaterChannel !== undefined) {
+            self.libSocketIO.emit('pushUpdaterChannel', updaterChannel)
+          }
+        })
+        .fail(function (error) {
+          self.logger.error('Cannot broadcast the updater channel: ' + error)
+        })
     })
   })
 }

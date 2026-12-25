@@ -7,12 +7,14 @@ var execSync = require('child_process').execSync;
 var spawn = require('child_process').spawn;
 var iwlist = require('./lib/iwlist.js');
 var ifconfig = require('./lib/ifconfig.js');
+var wifiCountry = require('./lib/wifiCountry.js');
 var config = new (require('v-conf'))();
 var os = require('os');
 var crypto = require('crypto');
 var wirelessNetworksScanCache;
 var cachedEth0IPAddress;
 var cachedWlan0IPAddress;
+var detectWifiCountry = wifiCountry.createDetector();
 
 // Define the ControllerNetwork class
 module.exports = ControllerNetwork;
@@ -45,7 +47,12 @@ ControllerNetwork.prototype.onVolumioStart = function () {
   }
 
   self.initializeNetworkMonitor();
-  self.getWirelessNetworks();
+  var wirelessNetworks = self.getWirelessNetworks();
+  if (self.commandRouter.executeOnPlugin('system_controller', 'system', 'getShowWizard', '') === true) {
+    wirelessNetworks.then(function () {
+      self.warmWifiCountry(3);
+    });
+  }
   self.restoreNetworkBackup();
 
   return promise;
@@ -100,13 +107,14 @@ ControllerNetwork.prototype.getUIConfig = function () {
       uiconf.sections[1].content[3].value = config.get('ethgateway');
 
       // Wireless
-      var wirelessenabled = self.getWirelessEnabled();
+      var wirelessenabled = config.get('wireless_enabled');
+      if (wirelessenabled == undefined) wirelessenabled = true;
+      wirelessenabled = wirelessenabled && fs.existsSync('/sys/class/net/wlan0');
       uiconf.sections[2].content[0].value = wirelessenabled;
 
       // dhcp
-
       if (config.get('wirelessdhcp') == undefined) {
-    	uiconf.sections[2].content[1].value = true;
+    	  uiconf.sections[2].content[1].value = true;
       } else {
         uiconf.sections[2].content[1].value = config.get('wirelessdhcp');
       }
@@ -248,7 +256,7 @@ ControllerNetwork.prototype.getWirelessNetworks = function (defer) {
         var arraynumber = 0;
 
         try {
-          var wirelessnets = execSync('/usr/bin/sudo /sbin/iw dev wlan0 scan ap-force', {encoding: 'utf8'});
+          var wirelessnets = execSync('/usr/bin/sudo /sbin/iw dev wlan0 scan ap-force', {encoding: 'utf8', timeout: 15000});
 
           var wirelessnets2 = wirelessnets.split('(on wlan0)');
           for (var i = 0; i < wirelessnets2.length; i++) {
@@ -324,6 +332,9 @@ ControllerNetwork.prototype.getWirelessNetworks = function (defer) {
         defer.resolve(networkresults);
       }
     });
+  } else {
+    // Wireless disabled: answer with no networks rather than leaving the UI scanning forever
+    defer.resolve({'available': []});
   }
 
   return defer.promise;
@@ -467,6 +478,9 @@ ControllerNetwork.prototype.saveWirelessNet = function (data) {
       config.set('wirelessgateway', static_gateway);
     }
 
+    // Write the config to disk so that wireless.js reads the latest version
+    config.save();
+
     self.rebuildNetworkConfig('wireless');
     self.commandRouter.pushToastMessage('success', self.commandRouter.getI18nString('NETWORK.NETWORK_RESTART_TITLE'), self.commandRouter.getI18nString('NETWORK.NETWORK_RESTART_SUCCESS'));
 
@@ -541,6 +555,58 @@ ControllerNetwork.prototype.saveWirelessNetworkSettings = function (data) {
   self.wirelessConnect({ssid: network_ssid, pass: network_pass});
 
   self.commandRouter.pushToastMessage('success', self.commandRouter.getI18nString('NETWORK.WIRELESS_RESTART_TITLE'), self.commandRouter.getI18nString('NETWORK.WIRELESS_RESTART_SUCCESS'));
+};
+
+ControllerNetwork.prototype.forgetWirelessNetwork = function (data) {
+  var self = this;
+  var defer = libQ.defer();
+  var ssid = data && data['ssid'];
+
+  if (!ssid) {
+    self.logger.error('Could not forget Wifi Network, no SSID specified');
+    defer.resolve({'status': 'failed', 'ssid': ssid});
+    return defer.promise;
+  }
+
+  var index = self.searchNetworkInConfig(ssid);
+  if (index < 0) {
+    self.logger.info('Wifi Network ' + ssid + ' is not saved, nothing to forget');
+    defer.resolve({'status': 'forgotten', 'ssid': ssid});
+    return defer.promise;
+  }
+
+  self.logger.info('Forgetting wireless network ' + ssid);
+
+  // v-conf cannot delete an array item, so remove the network from both arrays in place to keep them aligned.
+  config.data['wirelessNetworksSSID'].value.splice(index, 1);
+  if (config.has('wirelessNetworksPASSWD')) {
+    config.data['wirelessNetworksPASSWD'].value.splice(index, 1);
+  }
+  // Save now: the device gateway reads the saved networks straight from the config file.
+  config.scheduleSave();
+  config.save();
+
+  self.getWirelessInfo().then(function (info) {
+    var netstring = 'ctrl_interface=/var/run/wpa_supplicant' + os.EOL;
+    var current = {};
+
+    // Keep the connected network as the preferred one, as wirelessConnect does.
+    var currentIndex = info.connected ? self.searchNetworkInConfig(info.ssid) : -1;
+    if (currentIndex > -1) {
+      current = {ssid: info.ssid};
+      netstring += self.getNetworkWpaSupplicantEntry(info.ssid, config.get('wirelessNetworksPASSWD[' + currentIndex + ']'), 2);
+    }
+
+    // Do not restart wireless: it would also restart the hotspot the client may be connected through.
+    return self.writeWpaSupplicantConf(netstring, current, true);
+  }).then(function () {
+    defer.resolve({'status': 'forgotten', 'ssid': ssid});
+  }).fail(function (err) {
+    self.logger.error('Could not forget Wifi Network ' + ssid + ': ' + err);
+    defer.resolve({'status': 'failed', 'ssid': ssid});
+  });
+
+  return defer.promise;
 };
 
 ControllerNetwork.prototype.saveHotspotSettings = function (data) {
@@ -673,7 +739,7 @@ ControllerNetwork.prototype.wirelessConnect = function (data) {
   });
 };
 
-ControllerNetwork.prototype.writeWpaSupplicantConf = function (netstring, data) {
+ControllerNetwork.prototype.writeWpaSupplicantConf = function (netstring, data, skipRestart) {
   var self = this;
   var defer = libQ.defer();
 
@@ -697,7 +763,9 @@ ControllerNetwork.prototype.writeWpaSupplicantConf = function (netstring, data) 
               defer.reject(errorMessage);
             }
           });
-          self.commandRouter.wirelessRestart();
+          if (!skipRestart) {
+            self.commandRouter.wirelessRestart();
+          }
           defer.resolve({success: true});
         });
       }
@@ -1074,21 +1142,6 @@ ControllerNetwork.prototype.getHashedWPAPassphrase = function (ssid, passphrase)
   return hashedWPAPassphrase;
 };
 
-ControllerNetwork.prototype.getWirelessEnabled = function () {
-  var self = this;
-
-  var wirelessenabled = false;
-  try {
-    var wirelessstatusraw = execSync('/bin/cat /sys/class/net/wlan0/flags', { uid: 1000, gid: 1000, encoding: 'utf8'});
-    var wirelessstatus = wirelessstatusraw.replace(/\r?\n/g, '');
-    if (wirelessstatus == '0x1003') {
-      wirelessenabled = true;
-    }
-  } catch (e) {}
-
-  return wirelessenabled;
-};
-
 ControllerNetwork.prototype.getEthernetSpeed = function () {
   var self = this;
   var defer = libQ.defer();
@@ -1231,6 +1284,33 @@ ControllerNetwork.prototype.getWirelessNetworksScanCache = function () {
   if (wireless_enabled_setting) {
     return wirelessNetworksScanCache;
   }
+};
+
+// Resolves { country: string | null, countries: string[] } from the country
+// codes nearby access points advertise. Never rejects.
+ControllerNetwork.prototype.getWifiCountry = function () {
+  var self = this;
+  var defer = libQ.defer();
+
+  detectWifiCountry().then(function (result) {
+    self.logger.info('Wi-Fi country: ' + JSON.stringify(result));
+    defer.resolve(result);
+  });
+
+  return defer.promise;
+};
+
+ControllerNetwork.prototype.warmWifiCountry = function (tries) {
+  var self = this;
+
+  detectWifiCountry().then(function (result) {
+    self.logger.info('Wi-Fi country at startup: ' + JSON.stringify(result));
+    if (result.countries.length === 0 && tries > 1) {
+      setTimeout(function () {
+        self.warmWifiCountry(tries - 1);
+      }, 3000);
+    }
+  });
 };
 
 ControllerNetwork.prototype.forceHotspot = function () {

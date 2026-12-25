@@ -3,6 +3,7 @@
 var libQ = require('kew')
 var spawn = require('child_process').spawn
 var execSync = require('child_process').execSync
+var execFile = require('child_process').execFile
 var exec = require('child_process').exec
 var Volume = {}
 Volume.vol = null
@@ -323,7 +324,7 @@ function CoreVolumeController(commandRouter) {
           if (volumescript.maxVol !== undefined && val > volumescript.maxVol) {
             val = volumescript.maxVol
           }
-          cmd = '/bin/sh ' + volumescript.setvolumescript + ' ' + val
+          cmd = '/bin/sh ' + volumescript.setvolumescript + ' ' + Number(val)
         }
 
         self.logger.info('Volume script ' + cmd)
@@ -448,6 +449,7 @@ CoreVolumeController.prototype.updateVolumeSettings = function (data) {
 
   if (
     data.mixertype !== undefined &&
+    data.mixertype !== mixertype &&
     mixertype !== 'None' &&
     mixer !== undefined &&
     mixer.length &&
@@ -671,31 +673,36 @@ CoreVolumeController.prototype.retrievevolume = function () {
         self.commandRouter.volumioupdatevolume(Volume)
       })
     } else if (mixertype === 'Software') {
-      exec(
-        '/usr/bin/amixer -M get -c ' +
-          device +
-          " 'SoftMaster' | awk '$0~/%/{print}' | cut -d '[' -f2 | tr -d '[]%' | head -1",
-        function (error, stdout, stderr) {
-          if (error) {
-            self.logger.error('Cannot read softvolume: ' + error)
-          } else {
-            var volume = stdout.replace('\n', '')
-            currentvolume = parseInt(volume)
-            if (currentvolume === 0) {
-              currentmute = true
-            } else {
-              currentmute = false
-            }
-            Volume.vol = volume
-            Volume.mute = currentmute
-            Volume.disableVolumeControl = false
-            return libQ.resolve(Volume).then(function (Volume) {
-              defer.resolve(Volume)
-              self.commandRouter.volumioupdatevolume(Volume)
-            })
-          }
+      execFile('/usr/bin/amixer', ['-M', 'get', '-c', device, 'SoftMaster'], function (error, stdout, stderr) {
+        if (error) {
+          self.logger.error('Cannot read softvolume: ' + error)
+          error = null
+          stdout = ''
         }
-      )
+        var line = stdout.split('\n').filter(function (l) {
+          return l.indexOf('%') >= 0
+        })[0]
+        stdout =
+          line === undefined ? '' : (line.indexOf('[') >= 0 ? line.split('[')[1] : line).replace(/[\[\]%]/g, '') + '\n'
+        if (error) {
+          self.logger.error('Cannot read softvolume: ' + error)
+        } else {
+          var volume = stdout.replace('\n', '')
+          currentvolume = parseInt(volume)
+          if (currentvolume === 0) {
+            currentmute = true
+          } else {
+            currentmute = false
+          }
+          Volume.vol = volume
+          Volume.mute = currentmute
+          Volume.disableVolumeControl = false
+          return libQ.resolve(Volume).then(function (Volume) {
+            defer.resolve(Volume)
+            self.commandRouter.volumioupdatevolume(Volume)
+          })
+        }
+      })
     } else {
       this.getVolume(function (err, vol) {
         if (err) {

@@ -2,6 +2,7 @@
 
 var exec = require('child_process').exec
 var execSync = require('child_process').execSync
+var execFile = require('child_process').execFile
 var dbUpdateNotified = false
 
 module.exports = PlatformSpecific
@@ -103,15 +104,15 @@ PlatformSpecific.prototype.startupSound = function () {
   if (startupSound) {
     var hwdev = null
     if (process.env.MODULAR_ALSA_PIPELINE === 'true') {
-      hwdev = '-D ' + outdev
+      hwdev = ['-D', outdev]
     } else {
       if (outdev === 'softvolume') {
-        hwdev = '-D softvolume'
+        hwdev = ['-D', 'softvolume']
       } else {
-        hwdev = '--device=plughw:' + outdev + ',0'
+        hwdev = ['--device=plughw:' + outdev + ',0']
       }
     }
-    exec('/usr/bin/aplay ' + hwdev + ' /volumio/app/startup.wav', function (error, stdout, stderr) {
+    execFile('/usr/bin/aplay', hwdev.concat(['/volumio/app/startup.wav']), function (error, stdout, stderr) {
       if (error) {
         self.coreCommand.pushConsoleMessage('Cannot play startup sound: ' + error)
       }
@@ -161,4 +162,20 @@ PlatformSpecific.prototype.usbAudioDetach = function () {
   var self = this
 
   return self.coreCommand.executeOnPlugin('audio_interface', 'alsa_controller', 'usbAudioDetach', '')
+}
+
+PlatformSpecific.prototype.onSystemReady = function () {
+  var self = this
+
+  self.restartTriggerhappy()
+}
+
+PlatformSpecific.prototype.restartTriggerhappy = function () {
+  var self = this
+
+  exec('/usr/bin/sudo /bin/systemctl try-restart triggerhappy', {uid: 1000, gid: 1000}, function (error) {
+    if (error) {
+      self.coreCommand.logger.error('Cannot restart triggerhappy: ' + error)
+    }
+  })
 }
