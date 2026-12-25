@@ -17,7 +17,6 @@ var background = express()
 var stream = express()
 var partnerlogo = express()
 var status = express()
-/* eslint-disable */
 var plugindir = '/tmp/plugins'
 var backgrounddir = '/data/backgrounds'
 var newWizardDir = '/volumio/http/wizard'
@@ -168,7 +167,7 @@ dev.use(function (err, req, res, next) {
 })
 
 app.route('/plugin-upload').post(function (req, res, next) {
-  let fileData = []
+  const fileData = []
 
   req.on('data', (chunk) => {
     fileData.push(chunk)
@@ -227,7 +226,7 @@ app.route('/plugin-upload').post(function (req, res, next) {
 })
 
 app.route('/backgrounds-upload').post(function (req, res, next) {
-  let fileData = []
+  const fileData = []
 
   req.on('data', (chunk) => {
     fileData.push(chunk)
@@ -299,7 +298,7 @@ app.route('/backgrounds-upload').post(function (req, res, next) {
 })
 
 app.route('/albumart-upload').post(function (req, res, next) {
-  let fileData = []
+  const fileData = []
   let artist, album, filePath
 
   req.on('data', (chunk) => {

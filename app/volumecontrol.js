@@ -683,7 +683,7 @@ CoreVolumeController.prototype.retrievevolume = function () {
           return l.indexOf('%') >= 0
         })[0]
         stdout =
-          line === undefined ? '' : (line.indexOf('[') >= 0 ? line.split('[')[1] : line).replace(/[\[\]%]/g, '') + '\n'
+          line === undefined ? '' : (line.indexOf('[') >= 0 ? line.split('[')[1] : line).replace(/[[\]%]/g, '') + '\n'
         if (error) {
           self.logger.error('Cannot read softvolume: ' + error)
         } else {

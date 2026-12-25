@@ -567,6 +567,7 @@ ControllerSystem.prototype.setHostname = function (hostname) {
   var self = this
   var newhostname = hostname.toLowerCase().replace(/ /g, '-')
 
+  // eslint-disable-next-line no-control-regex
   if (/[\x00-\x1f\x7f]/.test(newhostname)) {
     self.logger.error('Failed to set hostname: invalid hostname ' + JSON.stringify(hostname))
     self.commandRouter.pushToastMessage(
@@ -695,23 +696,23 @@ ControllerSystem.prototype.getSystemVersion = function () {
   for (var l = 0; l < nLines; l++) {
     if (file[l].match(/VOLUMIO_VERSION/i)) {
       str = file[l].split('=')
-      releaseinfo.systemversion = str[1].replace(/\"/gi, '')
+      releaseinfo.systemversion = str[1].replace(/"/gi, '')
     }
     if (file[l].match(/VOLUMIO_BUILD_DATE/i)) {
       str = file[l].split('=')
-      releaseinfo.builddate = str[1].replace(/\"/gi, '')
+      releaseinfo.builddate = str[1].replace(/"/gi, '')
     }
     if (file[l].match(/VOLUMIO_VARIANT/i)) {
       str = file[l].split('=')
-      releaseinfo.variant = str[1].replace(/\"/gi, '')
+      releaseinfo.variant = str[1].replace(/"/gi, '')
     }
     if (file[l].match(/VOLUMIO_HARDWARE/i)) {
       str = file[l].split('=')
-      releaseinfo.hardware = str[1].replace(/\"/gi, '')
+      releaseinfo.hardware = str[1].replace(/"/gi, '')
     }
     if (file[l].match(/VERSION_ID/i)) {
       str = file[l].split('=')
-      releaseinfo.os = str[1].replace(/\"/gi, '')
+      releaseinfo.os = str[1].replace(/"/gi, '')
     }
   }
 
@@ -820,12 +821,12 @@ ControllerSystem.prototype.getCurrentUpdaterChannel = function (data) {
   try {
     fs.accessSync('/data/test')
     currentChannel = 'test'
-  } catch {}
+  } catch (e) {}
 
   try {
     fs.accessSync('/data/alpha')
     currentChannel = 'alpha'
-  } catch {}
+  } catch (e) {}
 
   defer.resolve(currentChannel)
   return defer.promise
@@ -1250,13 +1251,12 @@ ControllerSystem.prototype.installToDisk = function () {
     )
     .then(self.ddToDisk.bind(self))
     .then(function (e) {
-      currentMessage = 'Unpacking plugin'
-      advancedlog = advancedlog + '<br>' + currentMessage
+      const currentMessage = 'Unpacking plugin'
       self.pushMessage('installPluginStatus', {
         progress: 40,
         message: currentMessage,
         title: modaltitle,
-        advancedLog: advancedlog,
+        advancedLog: currentMessage,
       })
       return e
     })
@@ -1886,7 +1886,7 @@ ControllerSystem.prototype.enableLiveLog = function (data) {
 }
 
 ControllerSystem.prototype.getHwuuidEth = function () {
-  var anonid = undefined
+  let anonid
   try {
     var macaddr = fs.readFileSync('/sys/class/net/eth0/address', 'utf8')
     anonid = macaddr.toString().replace(':', '')
@@ -1895,7 +1895,7 @@ ControllerSystem.prototype.getHwuuidEth = function () {
 }
 
 ControllerSystem.prototype.getHwuuidWlan = function () {
-  var anonid = undefined
+  let anonid
   try {
     var macaddr = fs.readFileSync('/sys/class/net/wlan0/address', 'utf8')
     anonid = macaddr.toString().replace(':', '')
