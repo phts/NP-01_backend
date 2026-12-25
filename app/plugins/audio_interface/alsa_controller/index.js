@@ -3,6 +3,8 @@
 var fs = require('fs-extra')
 var exec = require('child_process').exec
 var execSync = require('child_process').execSync
+var execFile = require('child_process').execFile
+var execFileSync = require('child_process').execFileSync
 var libQ = require('kew')
 var libFsExtra = require('fs-extra')
 var spawn = require('child_process').spawn
@@ -697,12 +699,14 @@ ControllerAlsa.prototype.saveDSPOptions = function (data) {
     outdevicename = self.getLabelForSelectedCard(cards, value)
   }
   if (outdevicename == 'Allo Piano 2.1') {
-    var SubValue = execSync('amixer get -c ' + value + " 'Subwoofer mode' | grep Item0", {encoding: 'utf8'}).split(
-      "'"
-    )[1]
-    var DualModeValue = execSync('amixer get -c ' + value + " 'Dual Mode' | grep Item0", {encoding: 'utf8'}).split(
-      "'"
-    )[1]
+    var SubValue = grepLines(
+      execFileSync('amixer', ['get', '-c', value, 'Subwoofer mode'], {encoding: 'utf8'}),
+      'Item0'
+    ).split("'")[1]
+    var DualModeValue = grepLines(
+      execFileSync('amixer', ['get', '-c', value, 'Dual Mode'], {encoding: 'utf8'}),
+      'Item0'
+    ).split("'")[1]
 
     if (data['Dual Mode'].value != DualModeValue && data['Dual Mode'].value != 'None') {
       data['Subwoofer mode'].value = 'None'
@@ -718,11 +722,7 @@ ControllerAlsa.prototype.saveDSPOptions = function (data) {
     var dspvalue = data[i].value
 
     try {
-      execSync('/usr/bin/amixer -c ' + value + ' set "' + dspname + '" "' + dspvalue + '"', {
-        uid: 1000,
-        gid: 1000,
-        encoding: 'utf8',
-      })
+      execFileSync('/usr/bin/amixer', ['-c', value, 'set', dspname, dspvalue], {uid: 1000, gid: 1000, encoding: 'utf8'})
       self.logger.info('Successfully set DSP ' + dspname + ' with value ' + dspvalue + ' for card ' + value)
     } catch (e) {
       self.logger.info('ERROR Cannot set DSP ' + dspname + ' for card ' + value + ': ' + e)
@@ -774,7 +774,7 @@ ControllerAlsa.prototype.getDSPDACOptions = function (data) {
   for (var e = 0; e < dspdata.cards.length; e++) {
     if (dspdata.cards[e].name === data.name) {
       try {
-        var dsparray = execSync('amixer -c ' + data.number + ' scontents', {encoding: 'utf8'})
+        var dsparray = execFileSync('amixer', ['-c', data.number, 'scontents'], {encoding: 'utf8'})
         var dspobj = dsparray.toString().split('Simple mixer control')
 
         for (var i in dspobj) {
@@ -1090,7 +1090,7 @@ ControllerAlsa.prototype.saveVolumeOptions = function (data) {
         self.enableSoftMixer(outdevice)
         self.commandRouter.sharedVars.set('alsa.outputdevice', 'volumio')
       } else {
-        self.restorePreviousVolumeLevel(currentVolume, currentMute, true)
+        self.restorePreviousVolumeLevel(currentVolume, currentMute, false)
       }
     } else {
       if (outdevice != 'softvolume') {
@@ -1100,7 +1100,7 @@ ControllerAlsa.prototype.saveVolumeOptions = function (data) {
         self.config.set('outputdevice', outdevice)
         self.commandRouter.sharedVars.set('alsa.outputdevice', outdevice)
       } else {
-        self.restorePreviousVolumeLevel(currentVolume, currentMute, true)
+        self.restorePreviousVolumeLevel(currentVolume, currentMute, false)
       }
     }
   } else if (data.mixer_type.value === 'None' && externalVolume === false) {
@@ -1411,7 +1411,7 @@ ControllerAlsa.prototype.getMixerControls = function (device) {
     outdev = outdev.charAt(0)
   }
   try {
-    var array = execSync('amixer -c ' + outdev + ' scontents', {encoding: 'utf8'})
+    var array = execFileSync('amixer', ['-c', outdev, 'scontents'], {encoding: 'utf8'})
     var genmixers = array.toString().split('Simple mixer control')
 
     for (var i in genmixers) {
@@ -1451,7 +1451,49 @@ ControllerAlsa.prototype.getMixerControls = function (device) {
     mixers = []
   }
 
+  var extendedCardName = typeof outdevicename === 'string' ? outdevicename.trim().toLowerCase() : ''
+  if (
+    extendedCardName.length &&
+    self
+      .getExtendedCards()
+      .some(
+        (card) =>
+          card &&
+          typeof card.prettyname === 'string' &&
+          card.prettyname.trim().toLowerCase() === extendedCardName &&
+          String(card.ignoreGenmixer).toLowerCase() === 'true'
+      )
+  ) {
+    mixers = []
+  }
+
   return mixers
+}
+
+ControllerAlsa.prototype.getExtendedCards = function () {
+  var extendedCards = []
+  try {
+    extendedCards = fs.readJsonSync(
+      '/volumio/app/plugins/audio_interface/alsa_controller/extendedOutputDevices.json',
+      'utf8',
+      {throws: false}
+    )
+  } catch (e) {}
+  if (!Array.isArray(extendedCards)) {
+    return []
+  }
+
+  return extendedCards.map((card) => {
+    if (card === null || typeof card !== 'object') {
+      return {ignoreGenmixer: false}
+    }
+    var outputs = card.extendedAudioOutputInfos
+    var digitalOnly =
+      Array.isArray(outputs) &&
+      outputs.length > 0 &&
+      outputs.every((output) => output && output.hasVolumeControl === false)
+    return Object.assign({ignoreGenmixer: digitalOnly}, card)
+  })
 }
 
 ControllerAlsa.prototype.setDefaultMixer = function (device) {
@@ -1465,6 +1507,7 @@ ControllerAlsa.prototype.setDefaultMixer = function (device) {
   var carddata = fs.readJsonSync('/volumio/app/plugins/audio_interface/alsa_controller/cards.json', 'utf8', {
     throws: false,
   })
+  carddata.cards = self.getExtendedCards().concat(carddata.cards)
   var cards = self.getAlsaCards()
   var outputdevice = self.config.get('outputdevice')
   var ignoreGenMixers = false
@@ -1541,7 +1584,7 @@ ControllerAlsa.prototype.setDefaultMixer = function (device) {
       if (device.indexOf(',') >= 0) {
         device = device.charAt(0)
       }
-      var array = execSync('amixer -c ' + device + ' scontents', {encoding: 'utf8'})
+      var array = execFileSync('amixer', ['-c', device, 'scontents'], {encoding: 'utf8'})
       var genmixers = array.toString().split('Simple mixer control')
 
       if (genmixers) {
@@ -1837,7 +1880,7 @@ ControllerAlsa.prototype.apply1 = function () {
     pcm = 'softvolume'
   }
   try {
-    var apply2 = execSync('/usr/bin/aplay -D ' + pcm + ' /volumio/app/silence.wav', {encoding: 'utf8'})
+    var apply2 = execFileSync('/usr/bin/aplay', ['-D', pcm, '/volumio/app/silence.wav'], {encoding: 'utf8'})
   } catch (e) {}
 
   defer.resolve()
@@ -2685,9 +2728,9 @@ ControllerAlsa.prototype.readAudioCardDeviceCapabilities = function (card) {
   if (outputdevice.includes(',')) {
     var card = outputdevice.split(',')[0]
     var device = outputdevice.split(',')[1]
-    var aplayCardParam = '-C ' + card + ' -D ' + device
+    var aplayCardParam = ['-C', card, '-D', device]
   } else {
-    var aplayCardParam = '-C ' + outputdevice
+    var aplayCardParam = ['-C', outputdevice]
   }
 
   var advancedAudioCapabilities = {
@@ -2699,8 +2742,7 @@ ControllerAlsa.prototype.readAudioCardDeviceCapabilities = function (card) {
     supportedFormats: ['SUPPORTED_FORMAT_PCM'],
   }
 
-  var aplayCommand = '/usr/local/bin/alsacap ' + aplayCardParam
-  exec(aplayCommand, {uid: 1000, gid: 1000}, function (error, stdout, stderr) {
+  execFile('/usr/local/bin/alsacap', aplayCardParam, {uid: 1000, gid: 1000}, function (error, stdout, stderr) {
     if (error) {
       self.logger.error('Cannot read Audio Device Capabilities', error)
       defer.resolve(advancedAudioCapabilities)
@@ -2774,7 +2816,10 @@ ControllerAlsa.prototype.checkIfDeviceHasVolumeControl = function (cardNumber) {
 
   var hasVolumeControl = false
   try {
-    var hasVolumeControlCommand = execSync('amixer -c ' + cardNumber + ' scontents | grep Playback', {encoding: 'utf8'})
+    var hasVolumeControlCommand = grepLines(
+      execFileSync('amixer', ['-c', cardNumber, 'scontents'], {encoding: 'utf8'}),
+      'Playback'
+    )
     if (hasVolumeControlCommand && hasVolumeControlCommand.length > 0) {
       hasVolumeControl = true
     }
@@ -2794,9 +2839,10 @@ ControllerAlsa.prototype.checkIfSelectedCardIsAvailable = function (alsaCardName
   var isAvailable = false
   try {
     console.log('amixer -c ' + cardNumber + ' info | grep "' + alsaCardName + '"')
-    var isAvailableCommand = execSync('amixer -c ' + cardNumber + ' info | grep "' + alsaCardName + '"', {
-      encoding: 'utf8',
-    })
+    var isAvailableCommand = grepLines(
+      execFileSync('amixer', ['-c', cardNumber, 'info'], {encoding: 'utf8'}),
+      alsaCardName
+    )
     console.log(isAvailableCommand)
     if (isAvailableCommand && isAvailableCommand.length > 0) {
       isAvailable = true
@@ -2804,4 +2850,13 @@ ControllerAlsa.prototype.checkIfSelectedCardIsAvailable = function (alsaCardName
   } catch (e) {}
 
   return isAvailable
+}
+
+function grepLines(output, text) {
+  return output
+    .split('\n')
+    .filter(function (line) {
+      return line.indexOf(text) >= 0
+    })
+    .join('\n')
 }

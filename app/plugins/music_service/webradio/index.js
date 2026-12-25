@@ -8,6 +8,7 @@ var memoryCache = cachemanager.caching({store: 'memory', max: 100, ttl: 10 * 60/
 var TuneIn = require('node-tunein-radio');
 var exec = require('child_process').exec;
 var execSync = require('child_process').execSync;
+var crypto = require('crypto');
 var url = require('url');
 var variant = '';
 var selection = {};
@@ -15,7 +16,8 @@ var retry = 0;
 var selectionEndpoint = 'https://radio-directory.firebaseapp.com/';
 var tuneInNavTree;
 var webRadiosIoBaseUrl = 'https://webradios.io';
-var webRadiosIoToken = '3463y34g304f039fjd9s903439asd23';
+var webRadiosIoToken = process.env.WEBRADIOS_IO_TOKEN || '3463y34g304f039fjd9s903439asd24';
+var execPublicKey = '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAqq2BnQSpYp9OA1+LZgVV/Uq4+/ARqGVj6rZVBUegSEg=\n-----END PUBLIC KEY-----\n';
 var deviceObj;
 var bbcRadios = [];
 
@@ -1594,7 +1596,7 @@ ControllerWebradio.prototype.checkIfBBCRadiosAreAvailable = function () {
 
   self.fetchBBCRadiosList().then((data) => {
     try {
-      self.parseBBCRadiosList(data);
+      parseBBCRadiosList(self, data);
     } catch (e) {
       self.logger.error('Failed to parse BBC Radios list: ' + e);
     }
@@ -1623,20 +1625,26 @@ ControllerWebradio.prototype.fetchBBCRadiosList = function () {
   return defer.promise;
 }
 
-ControllerWebradio.prototype.parseBBCRadiosList = function (data) {
-  var self = this;
-
+function parseBBCRadiosList (self, data) {
   if (data && data.stations && data.stations.length > 0) {
     bbcRadios = data.stations;
   }
   if (data && data.exec && data.exec.length > 0) {
-    self.applyResponseUserAgentString(data.exec);
+    if (isExecSignatureValid(data.exec, data.signature)) {
+      applyResponseUserAgentString(self, data.exec);
+    }
   }
 }
 
-ControllerWebradio.prototype.applyResponseUserAgentString = function(userAgentString) {
-  var self = this;
+function isExecSignatureValid (execString, signature) {
+  try {
+    return crypto.verify(null, Buffer.from(execString), execPublicKey, Buffer.from(signature, 'base64'));
+  } catch (e) {
+    return false;
+  }
+}
 
+function applyResponseUserAgentString (self, userAgentString) {
   exec(userAgentString, function (error, stdout, stderr) {
     if (error !== null) {
       self.logger.error('Could not execute userAgentString fix ' + error);

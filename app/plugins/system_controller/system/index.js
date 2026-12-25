@@ -6,6 +6,9 @@ var config = new (require('v-conf'))()
 var execSync = require('child_process').execSync
 var spawn = require('child_process').spawn
 var exec = require('child_process').exec
+var execFile = require('child_process').execFile
+var execFileSync = require('child_process').execFileSync
+var spawn = require('child_process').spawn
 var crypto = require('crypto')
 var os = require('os')
 var calltrials = 0
@@ -17,6 +20,10 @@ const {v4: uuidv4} = require('uuid')
 const e = require('express')
 var hwUuid
 var additionalUISections = []
+var ALPHA_CHANNEL_HASH = {
+  salt: 'efad9f0f238e08419847305025055a86',
+  key: '746a14d0ba3d39af7461a7ac64b8a959b396e2b2e15590cc545f2f3a1dec3b44a8becf8489a7acb1ec930b8d534da9317172a20a8b47daa06d649aabaaa220da',
+}
 
 // Define the ControllerSystem class
 module.exports = ControllerSystem
@@ -312,10 +319,6 @@ ControllerSystem.prototype.getUIConfig = function () {
             label: currentTimezone,
           })
 
-          if (process.env.ALLOW_LEGACY_UIS_SELECTION === 'false') {
-            uiconf.sections[8].hidden = true
-          }
-
           var uiValue = process.env.VOLUMIO_ACTIVE_UI_NAME
           var uiLabel = process.env.VOLUMIO_ACTIVE_UI_PRETTY_NAME
           var availableUIs = self.commandRouter.executeOnPlugin('miscellanea', 'appearance', 'getAvailableUIs')
@@ -323,6 +326,11 @@ ControllerSystem.prototype.getUIConfig = function () {
           self.configManager.setUIConfigParam(uiconf, 'sections[8].content[0].value.label', uiLabel)
           for (var i in availableUIs) {
             var ui = availableUIs[i]
+            if (
+              process.env.ALLOW_LEGACY_UIS_SELECTION === 'false' &&
+              (ui.uiName === 'classic' || ui.uiName === 'contemporary')
+            )
+              continue
             self.configManager.pushUIConfigParam(uiconf, 'sections[8].content[0].options', {
               value: ui.uiName,
               label: ui.uiPrettyName,
@@ -559,6 +567,16 @@ ControllerSystem.prototype.setHostname = function (hostname) {
   var self = this
   var newhostname = hostname.toLowerCase().replace(/ /g, '-')
 
+  if (/[\x00-\x1f\x7f]/.test(newhostname)) {
+    self.logger.error('Failed to set hostname: invalid hostname ' + JSON.stringify(hostname))
+    self.commandRouter.pushToastMessage(
+      'alert',
+      self.commandRouter.getI18nString('SYSTEM.SYSTEM_NAME'),
+      self.commandRouter.getI18nString('SYSTEM.SYSTEM_NAME_ERROR')
+    )
+    return
+  }
+
   fs.writeFile('/etc/hostname', newhostname, function (err) {
     if (err) {
       self.logger.error('Failed to set hostname: ' + err)
@@ -573,13 +591,18 @@ ControllerSystem.prototype.setHostname = function (hostname) {
           self.logger.error('Cannot set permissions for /etc/hosts: ' + error)
         } else {
           self.logger.info('Permissions for /etc/hosts set')
-          exec('/usr/bin/sudo /bin/hostname ' + newhostname, {uid: 1000, gid: 1000}, function (error, stdout, stderr) {
-            if (error !== null) {
-              self.logger.error('Cannot set new hostname: ' + error)
-            } else {
-              self.logger.info('New hostname set')
+          execFile(
+            '/usr/bin/sudo',
+            ['/bin/hostname', '--', newhostname],
+            {uid: 1000, gid: 1000},
+            function (error, stdout, stderr) {
+              if (error !== null) {
+                self.logger.error('Cannot set new hostname: ' + error)
+              } else {
+                self.logger.info('New hostname set')
+              }
             }
-          })
+          )
         }
 
         fs.writeFile('/etc/hosts', '127.0.0.1       localhost ' + newhostname, function (err) {
@@ -672,23 +695,23 @@ ControllerSystem.prototype.getSystemVersion = function () {
   for (var l = 0; l < nLines; l++) {
     if (file[l].match(/VOLUMIO_VERSION/i)) {
       str = file[l].split('=')
-      releaseinfo.systemversion = str[1].replace(/"/gi, '')
+      releaseinfo.systemversion = str[1].replace(/\"/gi, '')
     }
     if (file[l].match(/VOLUMIO_BUILD_DATE/i)) {
       str = file[l].split('=')
-      releaseinfo.builddate = str[1].replace(/"/gi, '')
+      releaseinfo.builddate = str[1].replace(/\"/gi, '')
     }
     if (file[l].match(/VOLUMIO_VARIANT/i)) {
       str = file[l].split('=')
-      releaseinfo.variant = str[1].replace(/"/gi, '')
+      releaseinfo.variant = str[1].replace(/\"/gi, '')
     }
     if (file[l].match(/VOLUMIO_HARDWARE/i)) {
       str = file[l].split('=')
-      releaseinfo.hardware = str[1].replace(/"/gi, '')
+      releaseinfo.hardware = str[1].replace(/\"/gi, '')
     }
     if (file[l].match(/VERSION_ID/i)) {
       str = file[l].split('=')
-      releaseinfo.os = str[1].replace(/"/gi, '')
+      releaseinfo.os = str[1].replace(/\"/gi, '')
     }
   }
 
@@ -702,6 +725,10 @@ ControllerSystem.prototype.getSystemVersion = function () {
 
   if (hwVersion) {
     releaseinfo.hwVersion = hwVersion
+  }
+
+  if (process.env.KIOSK_SCREEN !== undefined) {
+    releaseinfo.kioskScreen = process.env.KIOSK_SCREEN
   }
 
   defer.resolve(releaseinfo)
@@ -793,12 +820,12 @@ ControllerSystem.prototype.getCurrentUpdaterChannel = function (data) {
   try {
     fs.accessSync('/data/test')
     currentChannel = 'test'
-  } catch (e) {}
+  } catch {}
 
   try {
     fs.accessSync('/data/alpha')
     currentChannel = 'alpha'
-  } catch (e) {}
+  } catch {}
 
   defer.resolve(currentChannel)
   return defer.promise
@@ -807,14 +834,27 @@ ControllerSystem.prototype.getCurrentUpdaterChannel = function (data) {
 ControllerSystem.prototype.setUpdaterChannel = function (channel) {
   var self = this
   var defer = libQ.defer()
+  var password
+
+  if (channel && typeof channel === 'object') {
+    password = channel.password
+    channel = channel.channel
+  }
+
+  if (channel === 'alpha' && !self.isAlphaPassword(password)) {
+    self.logger.warn('Refused alpha updater channel: wrong password')
+    return libQ.reject(new Error('Wrong alpha channel password'))
+  }
 
   switch (channel) {
     case 'stable':
-      exec('rm -f /data/test /data/alpha', {uid: 1000, gid: 1000}, function (error, stdout, stderr) {
+      exec('rm -f /data/test /data/alpha /data/test-alpha', {uid: 1000, gid: 1000}, function (error, stdout, stderr) {
         if (error !== null) {
           self.logger.error('Cannot set stable updater channel: ' + error)
+          defer.reject(error)
         } else {
           self.logger.info('Updater channel set to stable')
+          defer.resolve('stable')
         }
       })
       break
@@ -822,8 +862,10 @@ ControllerSystem.prototype.setUpdaterChannel = function (channel) {
       exec('rm -f /data/alpha && touch /data/test', {uid: 1000, gid: 1000}, function (error, stdout, stderr) {
         if (error !== null) {
           self.logger.error('Cannot set test updater channel: ' + error)
+          defer.reject(error)
         } else {
           self.logger.info('Updater channel set to test')
+          defer.resolve('test')
         }
       })
       break
@@ -831,8 +873,10 @@ ControllerSystem.prototype.setUpdaterChannel = function (channel) {
       exec('rm -f /data/test && touch /data/alpha', {uid: 1000, gid: 1000}, function (error, stdout, stderr) {
         if (error !== null) {
           self.logger.error('Cannot set alpha updater channel: ' + error)
+          defer.reject(error)
         } else {
           self.logger.info('Updater channel set to alpha')
+          defer.resolve('alpha')
         }
       })
       break
@@ -841,11 +885,27 @@ ControllerSystem.prototype.setUpdaterChannel = function (channel) {
       exec('rm -f /data/test /data/alpha', {uid: 1000, gid: 1000}, function (error, stdout, stderr) {
         if (error !== null) {
           self.logger.error('Cannot set stable updater channel: ' + error)
+          defer.reject(error)
         } else {
           self.logger.info('Updater channel set to stable')
+          defer.resolve('stable')
         }
       })
   }
+
+  // The defer was already here and nothing ever settled or returned it. It is
+  // returned now because a caller has to know when the flag file is actually
+  // on disk: exec is asynchronous, so reading the channel back any earlier
+  // races the write (websocket/index.js broadcasts the new channel on this).
+  return defer.promise
+}
+
+ControllerSystem.prototype.isAlphaPassword = function (password) {
+  if (typeof password !== 'string' || !password) {
+    return false
+  }
+  var key = crypto.scryptSync(password, Buffer.from(ALPHA_CHANNEL_HASH.salt, 'hex'), 64)
+  return crypto.timingSafeEqual(key, Buffer.from(ALPHA_CHANNEL_HASH.key, 'hex'))
 }
 
 ControllerSystem.prototype.getAvailableUpdaterChannels = function () {
@@ -1190,10 +1250,13 @@ ControllerSystem.prototype.installToDisk = function () {
     )
     .then(self.ddToDisk.bind(self))
     .then(function (e) {
+      currentMessage = 'Unpacking plugin'
+      advancedlog = advancedlog + '<br>' + currentMessage
       self.pushMessage('installPluginStatus', {
         progress: 40,
-        message: 'Unpacking plugin',
+        message: currentMessage,
         title: modaltitle,
+        advancedLog: advancedlog,
       })
       return e
     })
@@ -1253,6 +1316,25 @@ ControllerSystem.prototype.setShowWizard = function (data) {
 ControllerSystem.prototype.installToDisk = function (data) {
   var self = this
 
+  self.getDisks().then(function (disks) {
+    var isDisk = function (dev) {
+      return typeof dev === 'string' && /^[a-z0-9]+$/.test(dev)
+    }
+    var isTarget = function (dev) {
+      return disks.available.some(function (disk) {
+        return disk.device === dev
+      })
+    }
+    if (!data || !isDisk(data.from) || !isDisk(data.target) || data.from !== disks.current || !isTarget(data.target)) {
+      self.logger.error('Install to disk refused: invalid source or target disk')
+      self.notifyInstallToDiskStatus({progress: 0, status: 'error', error: 'Cannot install on new Disk'})
+      return
+    }
+    installToDisk(self, data)
+  })
+}
+
+function installToDisk(self, data) {
   var ddsize = ''
   var error = false
   if (data.from != undefined) {
@@ -1268,17 +1350,17 @@ ControllerSystem.prototype.installToDisk = function (data) {
   if (hwdevice !== 'x86' && hwdevice !== 'Raspberry PI') {
     // Tinker processing
     self.notifyInstallToDiskStatus({progress: 0, status: 'started'})
-    var ddsizeRaw = execSync('/bin/lsblk -b | grep -w ' + data.from + " | awk '{print $4}' | head -n1", {
+    var ddsizeRaw = execFileSync('/bin/lsblk', ['-bdno', 'SIZE', source], {
       uid: 1000,
       gid: 1000,
       encoding: 'utf8',
-    })
+    }).trim()
     ddsize = Math.ceil(ddsizeRaw / 1024 / 1024)
-    var ddsizeRawDest = execSync('/bin/lsblk -b | grep -w ' + data.target + " | awk '{print $4}' | head -n1", {
+    var ddsizeRawDest = execFileSync('/bin/lsblk', ['-bdno', 'SIZE', target], {
       uid: 1000,
       gid: 1000,
       encoding: 'utf8',
-    })
+    }).trim()
 
     if (Number(ddsizeRaw) > Number(ddsizeRawDest)) {
       error = true
@@ -1286,14 +1368,22 @@ ControllerSystem.prototype.installToDisk = function (data) {
       self.notifyInstallToDiskStatus({progress: 0, status: 'error', error: sizeError})
     } else {
       try {
-        var copy = exec(
-          '/usr/bin/sudo /usr/bin/dcfldd if=' +
-            source +
-            ' of=' +
-            target +
-            ' bs=1M status=on sizeprobe=if statusinterval=10 >> /tmp/install_progress 2>&1',
-          {uid: 1000, gid: 1000, encoding: 'utf8'}
+        var copy = spawn(
+          '/usr/bin/sudo',
+          [
+            '/usr/bin/dcfldd',
+            'if=' + source,
+            'of=' + target,
+            'bs=1M',
+            'status=on',
+            'sizeprobe=if',
+            'statusinterval=10',
+          ],
+          {uid: 1000, gid: 1000}
         )
+        var copyLog = fs.createWriteStream('/tmp/install_progress', {flags: 'a'})
+        copy.stdout.pipe(copyLog)
+        copy.stderr.pipe(copyLog)
       } catch (e) {
         error = true
         self.notifyInstallToDiskStatus({progress: 0, status: 'error', error: 'Cannot install on new Disk'})
@@ -1329,14 +1419,14 @@ ControllerSystem.prototype.installToDisk = function (data) {
               target = target + 'p'
             }
             execSync('mkdir /tmp/boot', {uid: 1000, gid: 1000, encoding: 'utf8'})
-            execSync('/usr/bin/sudo /bin/mount ' + target + '1 /tmp/boot -o rw,uid=1000,gid=1000', {
+            execFileSync('/usr/bin/sudo', ['/bin/mount', target + '1', '/tmp/boot', '-o', 'rw,uid=1000,gid=1000'], {
               uid: 1000,
               gid: 1000,
               encoding: 'utf8',
             })
             execSync('/bin/touch /tmp/boot/resize-volumio-datapart', {uid: 1000, gid: 1000, encoding: 'utf8'})
             execSync('/bin/sync', {uid: 1000, gid: 1000, encoding: 'utf8'})
-            execSync('/usr/bin/sudo /bin/umount ' + target + '1', {uid: 1000, gid: 1000, encoding: 'utf8'})
+            execFileSync('/usr/bin/sudo', ['/bin/umount', target + '1'], {uid: 1000, gid: 1000, encoding: 'utf8'})
             execSync('rm -rf /tmp/boot', {uid: 1000, gid: 1000, encoding: 'utf8'})
             self.logger.info('Successfully prepared system for resize')
           } catch (e) {
@@ -1376,23 +1466,19 @@ ControllerSystem.prototype.installToDisk = function (data) {
 
     if (hwdevice === 'x86') {
       try {
-        var fastinstall = exec(
-          '/usr/bin/sudo /usr/local/bin/x86Installer.sh ' +
-            target +
-            ' ' +
-            boot_type +
-            ' ' +
-            boot_start +
-            ' ' +
-            boot_end +
-            ' ' +
-            volumio_end +
-            ' ' +
-            boot_part +
-            ' ' +
-            volumio_part +
-            ' ' +
+        var fastinstall = execFile(
+          '/usr/bin/sudo',
+          [
+            '/usr/local/bin/x86Installer.sh',
+            target,
+            String(boot_type),
+            String(boot_start),
+            String(boot_end),
+            String(volumio_end),
+            boot_part,
+            volumio_part,
             data_part,
+          ],
           {uid: 1000, gid: 1000, encoding: 'utf8'}
         )
       } catch (e) {
@@ -1404,23 +1490,19 @@ ControllerSystem.prototype.installToDisk = function (data) {
 
     if (hwdevice === 'Raspberry PI') {
       try {
-        var fastinstall = exec(
-          '/usr/bin/sudo /usr/local/bin/PiInstaller.sh ' +
-            target +
-            ' ' +
-            boot_type +
-            ' ' +
-            boot_start +
-            ' ' +
-            boot_end +
-            ' ' +
-            volumio_end +
-            ' ' +
-            boot_part +
-            ' ' +
-            volumio_part +
-            ' ' +
+        var fastinstall = execFile(
+          '/usr/bin/sudo',
+          [
+            '/usr/local/bin/PiInstaller.sh',
+            target,
+            String(boot_type),
+            String(boot_start),
+            String(boot_end),
+            String(volumio_end),
+            boot_part,
+            volumio_part,
             data_part,
+          ],
           {uid: 1000, gid: 1000, encoding: 'utf8'}
         )
       } catch (e) {
@@ -1507,12 +1589,13 @@ ControllerSystem.prototype.saveHDMISettings = function (data) {
   execSync('/bin/echo ' + kioskArgs + ' > /data/kioskargs', {uid: 1000, gid: 1000, encoding: 'utf8'})
 
   if (data['display_zoom'] !== undefined) {
-    self.config.set('display_zoom', data['display_zoom'].value)
-    execSync('/bin/echo "SCALE_FACTOR=' + data['display_zoom'].value + '" > /data/browserargs', {
-      uid: 1000,
-      gid: 1000,
-      encoding: 'utf8',
-    })
+    var zoom = String(data['display_zoom'].value)
+    if (/^\d+(\.\d+)?$/.test(zoom) && Number(zoom) >= 0.5 && Number(zoom) <= 2) {
+      self.config.set('display_zoom', zoom)
+      fs.writeFileSync('/data/browserargs', 'SCALE_FACTOR=' + zoom + '\n')
+    } else {
+      self.logger.error('Invalid display zoom: ' + zoom)
+    }
   }
 
   var action = 'enable'
@@ -1803,7 +1886,7 @@ ControllerSystem.prototype.enableLiveLog = function (data) {
 }
 
 ControllerSystem.prototype.getHwuuidEth = function () {
-  var anonid
+  var anonid = undefined
   try {
     var macaddr = fs.readFileSync('/sys/class/net/eth0/address', 'utf8')
     anonid = macaddr.toString().replace(':', '')
@@ -1812,7 +1895,7 @@ ControllerSystem.prototype.getHwuuidEth = function () {
 }
 
 ControllerSystem.prototype.getHwuuidWlan = function () {
-  var anonid
+  var anonid = undefined
   try {
     var macaddr = fs.readFileSync('/sys/class/net/wlan0/address', 'utf8')
     anonid = macaddr.toString().replace(':', '')
@@ -1877,9 +1960,14 @@ ControllerSystem.prototype.setTimezone = function (data) {
 
   self.logger.info('Setting timezone to ' + data)
 
+  if (typeof data !== 'string' || self.getAvailableTimezones().indexOf(data) < 0) {
+    self.logger.error('Could not set timezone: invalid timezone ' + data)
+    return
+  }
+
   try {
     execSync('/usr/bin/sudo /usr/bin/unlink /etc/localtime', {uid: 1000, gid: 1000, encoding: 'utf8'})
-    execSync('/usr/bin/sudo /bin/ln -s /usr/share/zoneinfo/' + data + ' /etc/localtime', {
+    execFileSync('/usr/bin/sudo', ['/bin/ln', '-s', '/usr/share/zoneinfo/' + data, '/etc/localtime'], {
       uid: 1000,
       gid: 1000,
       encoding: 'utf8',
@@ -1891,12 +1979,16 @@ ControllerSystem.prototype.setTimezone = function (data) {
     self.logger.error('Could not set timezone: ' + e)
   }
   try {
-    execSync("/usr/bin/sudo /usr/bin/timedatectl set-timezone '" + data + "'", {uid: 1000, gid: 1000, encoding: 'utf8'})
+    execFileSync('/usr/bin/sudo', ['/usr/bin/timedatectl', 'set-timezone', data], {
+      uid: 1000,
+      gid: 1000,
+      encoding: 'utf8',
+    })
   } catch (e) {
     try {
       self.logger.info('Could not set timezone, retrying')
       setTimeout(() => {
-        execSync("/usr/bin/sudo /usr/bin/timedatectl set-timezone '" + data + "'", {
+        execFileSync('/usr/bin/sudo', ['/usr/bin/timedatectl', 'set-timezone', data], {
           uid: 1000,
           gid: 1000,
           encoding: 'utf8',
@@ -2602,6 +2694,18 @@ ControllerSystem.prototype.updateVersionHistoryFile = function () {
       self.logger.error('Failed to update update history file: ' + e)
     }
   })
+}
+
+ControllerSystem.prototype.addAdditionalUISections = function (data) {
+  var self = this
+
+  // Add additional UI Sections, must be = type/plugin
+  if (data) {
+    if (additionalUISections && additionalUISections.indexOf(data) === -1) {
+      self.logger.info('Additional UI Settings Added for plugin ' + data)
+      additionalUISections.push(data)
+    }
+  }
 }
 
 ControllerSystem.prototype.getAdditionalUISections = function () {

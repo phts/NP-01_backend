@@ -1,7 +1,8 @@
 var path = require('path')
 require('dotenv').config({path: path.join(__dirname, '.env')})
-var execSync = require('child_process').execSync
+var execFileSync = require('child_process').execFileSync
 var expressInstance = require('./http/index.js')
+var wizardServing = require('./http/wizardServing.js')
 var expressApp = expressInstance.app
 var newWizardDir = '/volumio/http/wizard'
 
@@ -51,12 +52,8 @@ expressApp.use(function (err, req, res, next) {
   res.sendFile(path.join(__dirname, '/app/plugins/miscellanea/albumart/default.png'))
 })
 
-var commandRouter = new (require('./app/index.js'))(httpServer)
-
 expressApp.get('/?*', function (req, res) {
-  var userAgent = req.get('user-agent')
-
-  if (process.env.SHOW_NEW_WIZARD === 'true') {
+  if (wizardServing.shouldServeWizard(process.env)) {
     res.sendFile(path.join(newWizardDir, 'index.html'))
   } else {
     res.sendFile(path.join(process.env.VOLUMIO_ACTIVE_UI_PATH, 'index.html'))
@@ -78,7 +75,7 @@ process.on('uncaughtException', (error) => {
     errorMessage = 'Unknown'
   }
   process.env.VOLUMIO_SYSTEM_STATUS = 'error'
-  execSync('/usr/bin/node /volumio/crashreport.js "' + errorMessage + '"')
+  execFileSync('/usr/bin/node', ['/volumio/crashreport.js', String(errorMessage).replace(/\0/g, '')])
   if (process.env.EXIT_ON_EXCEPTION === 'true') {
     process.exit(1)
   }

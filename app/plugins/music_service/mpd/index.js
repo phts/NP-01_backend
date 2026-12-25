@@ -11,6 +11,8 @@ var exec = require('child_process').exec
 var parser = require('cue-parser')
 var os = require('os')
 var execSync = require('child_process').execSync
+var execFile = require('child_process').execFile
+var nodePath = require('path')
 var ignoreupdate = false
 // tracknumbers variable below adds track numbers to titles if set to true. Set to false for normal behavour.
 var tracknumbers = false
@@ -679,17 +681,25 @@ ControllerMpd.prototype.mpdEstablish = function () {
   // Catch and log errors
   self.clientMpd.on('error', function (err) {
     self.logger.error('MPD error: ' + err)
-    if (
-      err === "{ [Error: This socket has been ended by the other party] code: 'EPIPE' }" ||
-      err.toString().includes('ECONNRESET')
-    ) {
-      // Wait 5 seconds before trying to reconnect
-      setTimeout(function () {
-        self.mpdEstablish()
-      }, 5000)
-    } else {
+    // The reconnect happens on 'end', which follows every socket error
+    if (!err.toString().includes('ECONNRESET')) {
       self.logger.error(err)
     }
+  })
+
+  // Reconnect when the connection to MPD closes, whether an error came first
+  // (ECONNRESET, EPIPE) or not. mpd.service has no Restart=: after a crash MPD
+  // only comes back through mpd.socket, when a client connects again.
+  var client = self.clientMpd
+  client.on('end', function () {
+    self.logger.error('MPD connection closed, reconnecting in 5 seconds')
+    // Wait 5 seconds before trying to reconnect
+    setTimeout(function () {
+      // restartMpd may have connected a new client in the meantime
+      if (self.clientMpd === client) {
+        self.mpdEstablish()
+      }
+    }, 5000)
   })
 
   // This tracks the the timestamp of the newest detected status change
@@ -933,6 +943,16 @@ ControllerMpd.prototype.saveResampleOptions = function () {
 
 ControllerMpd.prototype.restartMpd = function (callback) {
   var self = this
+
+  var stateMachine = self.commandRouter.stateMachine
+  var trackBlock = stateMachine.getTrack(stateMachine.currentPosition)
+  if (
+    !stateMachine.isVolatile &&
+    (stateMachine.consumeUpdateService === 'mpd' ||
+      (!stateMachine.isConsume && trackBlock && trackBlock.service === 'mpd'))
+  ) {
+    self.commandRouter.volumioStop()
+  }
 
   if (callback) {
     exec('/usr/bin/sudo /bin/systemctl restart mpd.service ', {uid: 1000, gid: 1000}, function (error) {
@@ -3603,29 +3623,47 @@ ControllerMpd.prototype.deleteFolder = function (data) {
   var defer = libQ.defer()
 
   if (data && data.curUri && data.item && data.item.uri) {
-    var folderToDelete = data.item.uri.replace('music-library', '/mnt')
-    exec('/usr/bin/sudo /bin/rm -rf "' + folderToDelete + '"', {uid: 1000, gid: 1000}, function (error) {
-      if (error) {
-        self.logger.error('Cannot delete folder: ' + error)
-        defer.reject('Cannot delete folder ' + data.curUri)
-      } else {
-        var list = self.lsInfo(data.curUri)
-        list
-          .then((list) => {
-            var items = list.navigation.lists[0].items
-            for (var i in items) {
-              if (items[i].uri === data.item.uri) {
-                list.navigation.lists[0].items.splice(i, 1)
+    try {
+      var folderToDelete = nodePath.resolve(data.item.uri.replace('music-library', '/mnt'))
+      folderToDelete = nodePath.join(
+        fs.realpathSync(nodePath.dirname(folderToDelete)),
+        nodePath.basename(folderToDelete)
+      )
+    } catch (e) {
+      folderToDelete = ''
+    }
+    if (!/^\/(media|mnt\/(USB|NAS|INTERNAL)|data\/INTERNAL)\/./.test(folderToDelete)) {
+      self.logger.error('Cannot delete folder outside the music library: ' + data.item.uri)
+      defer.reject('Cannot delete folder ' + data.curUri)
+      return defer.promise
+    }
+    execFile(
+      '/usr/bin/sudo',
+      ['/bin/rm', '-rf', '--', folderToDelete],
+      {uid: 1000, gid: 1000},
+      function (error, stdout, stderr) {
+        if (error) {
+          self.logger.error('Cannot delete folder: ' + error)
+          defer.reject('Cannot delete folder ' + data.curUri)
+        } else {
+          var list = self.lsInfo(data.curUri)
+          list
+            .then((list) => {
+              var items = list.navigation.lists[0].items
+              for (var i in items) {
+                if (items[i].uri === data.item.uri) {
+                  list.navigation.lists[0].items.splice(i, 1)
+                }
               }
-            }
-            defer.resolve(list)
-          })
-          .fail((e) => {
-            self.logger.error('Error in refreshing USB drives list' + e)
-            defer.reject(e)
-          })
+              defer.resolve(list)
+            })
+            .fail((e) => {
+              self.logger.error('Error in refreshing USB drives list' + e)
+              defer.reject(e)
+            })
+        }
       }
-    })
+    )
   }
 
   exec('/bin/sync', {uid: 1000, gid: 1000}, function (error) {

@@ -3,6 +3,7 @@ var compression = require('compression')
 var path = require('path')
 var bodyParser = require('body-parser')
 var routes = require('./routes.js')
+var wizardServing = require('./wizardServing.js')
 var restapi = require('./restapi.js')
 var fs = require('fs-extra')
 var io = require('socket.io-client')
@@ -16,6 +17,7 @@ var background = express()
 var stream = express()
 var partnerlogo = express()
 var status = express()
+/* eslint-disable */
 var plugindir = '/tmp/plugins'
 var backgrounddir = '/data/backgrounds'
 var newWizardDir = '/volumio/http/wizard'
@@ -77,11 +79,16 @@ try {
 
 try {
   var activeUIConf = fs.readJsonSync('/data/active_volumio_ui')
+  // A legacy UI saved before ALLOW_LEGACY_UIS_SELECTION was turned off falls back to the default UI
+  var isDisallowedLegacyUI =
+    process.env.ALLOW_LEGACY_UIS_SELECTION === 'false' &&
+    (activeUIConf.uiName === 'classic' || activeUIConf.uiName === 'contemporary')
   if (
     activeUIConf.uiName !== undefined &&
     activeUIConf.uiPath !== undefined &&
     activeUIConf.uiPrettyName !== undefined &&
-    fs.existsSync(activeUIConf.uiPath)
+    fs.existsSync(activeUIConf.uiPath) &&
+    !isDisallowedLegacyUI
   ) {
     process.env.VOLUMIO_ACTIVE_UI_NAME = activeUIConf.uiName
     process.env.VOLUMIO_ACTIVE_UI_PATH = activeUIConf.uiPath
@@ -93,7 +100,7 @@ app.use(function (req, res, next) {
   var userAgent = req.get('user-agent') || ''
   if (userAgent.includes('ultraui') && process.env.HAS_ULTRAUI === 'true') {
     express.static(ultraUIPath)(req, res, next)
-  } else if (process.env.SHOW_NEW_WIZARD === 'true') {
+  } else if (wizardServing.shouldServeWizard(process.env)) {
     express.static(newWizardDir)(req, res, next)
   } else {
     express.static(process.env.VOLUMIO_ACTIVE_UI_PATH)(req, res, next)
@@ -109,7 +116,7 @@ app.use('/stream', stream)
 
 stream.use(express.static('/tmp/hls', {maxAge: 0}))
 
-stream.use(function (req, res) {
+stream.use(function (req, res, next) {
   res.status(404)
   res.send('Not found')
 })
@@ -117,7 +124,7 @@ stream.use(function (req, res) {
 app.use('/partnerlogo', partnerlogo)
 partnerlogo.use(express.static('/volumio/partnerlogo.png', {maxAge: 0}))
 
-partnerlogo.use(function (req, res) {
+partnerlogo.use(function (req, res, next) {
   res.status(404)
   res.send('Not found')
 })
@@ -141,7 +148,7 @@ dev.use(function (req, res, next) {
 // development error handler
 // will print stacktrace
 if (dev.get('env') === 'development') {
-  dev.use(function (err, req, res) {
+  dev.use(function (err, req, res, next) {
     res.status(err.status || 500)
     res.render('error', {
       message: err.message,
@@ -152,7 +159,7 @@ if (dev.get('env') === 'development') {
 
 // production error handler
 // no stacktraces leaked to user
-dev.use(function (err, req, res) {
+dev.use(function (err, req, res, next) {
   res.status(err.status || 500)
   res.render('error', {
     message: err.message,
@@ -161,7 +168,7 @@ dev.use(function (err, req, res) {
 })
 
 app.route('/plugin-upload').post(function (req, res, next) {
-  const fileData = []
+  let fileData = []
 
   req.on('data', (chunk) => {
     fileData.push(chunk)
@@ -220,7 +227,7 @@ app.route('/plugin-upload').post(function (req, res, next) {
 })
 
 app.route('/backgrounds-upload').post(function (req, res, next) {
-  const fileData = []
+  let fileData = []
 
   req.on('data', (chunk) => {
     fileData.push(chunk)
@@ -292,7 +299,7 @@ app.route('/backgrounds-upload').post(function (req, res, next) {
 })
 
 app.route('/albumart-upload').post(function (req, res, next) {
-  const fileData = []
+  let fileData = []
   let artist, album, filePath
 
   req.on('data', (chunk) => {

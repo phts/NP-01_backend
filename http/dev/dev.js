@@ -1,5 +1,6 @@
 var socket = io()
 var timeLastStateUpdate = 0
+var timerPlayback = null
 var libraryHistory = []
 var playlistHistory = []
 var nLibraryHistoryPosition = 0
@@ -144,6 +145,11 @@ socket.on('pushDisplaySelection', (data) => {
 
 socket.on('pushUpdaterChannel', (data) => {
   populateUpdateChannelDropdown(data)
+})
+
+socket.on('pushUpdaterChannelError', (data) => {
+  alert(data)
+  socket.emit('getUpdaterChannel', '')
 })
 
 // Define internal functions ----------------------------------------------
@@ -317,9 +323,9 @@ function populateUpdateChannelDropdown(data) {
     dropdown.value = data.currentChannel
   }
 
-  dropdown.addEventListener('change', function () {
+  dropdown.onchange = function () {
     setChannel(this.value)
-  })
+  }
 }
 
 function setChannel(channel) {
@@ -328,6 +334,17 @@ function setChannel(channel) {
     return false
   }
 
-  socket.emit('setUpdaterChannel', channel)
+  if (channel === 'alpha') {
+    const password = prompt(
+      'Alpha builds are internal only and password protected, because they can leave the device unable to boot or update. Enter the password to continue.'
+    )
+    if (!password) {
+      socket.emit('getUpdaterChannel', '')
+      return false
+    }
+    socket.emit('setUpdaterChannel', {channel: channel, password: password})
+  } else {
+    socket.emit('setUpdaterChannel', channel)
+  }
   console.log(`Updater channel set to: ${channel}`)
 }

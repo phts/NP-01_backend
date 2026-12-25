@@ -5,6 +5,8 @@ var libFast = require('fast.js')
 var fs = require('fs-extra')
 var exec = require('child_process').exec
 var execSync = require('child_process').execSync
+var execFile = require('child_process').execFile
+var execFileSync = require('child_process').execFileSync
 var winston = require('winston')
 var vconf = require('v-conf')
 
@@ -70,6 +72,7 @@ function CoreCommandRouter(server) {
     setTimeout(() => {
       this.pushConsoleMessage('BOOT COMPLETED')
       process.env.VOLUMIO_SYSTEM_STATUS = 'ready'
+      this.platformspecific.onSystemReady()
     }, 7000)
   })
 }
@@ -1705,7 +1708,7 @@ CoreCommandRouter.prototype.checkAndPerformSystemUpdates = function () {
         var file = files[i]
 
         if (file.endsWith('.sh')) {
-          execSync('sh ' + updateFolder + '/' + file, {encoding: 'utf8'})
+          var output = execFileSync('sh', [updateFolder + '/' + file], {encoding: 'utf8'})
         }
       }
 
@@ -1726,7 +1729,13 @@ CoreCommandRouter.prototype.safeRemoveDrive = function (data) {
   var self = this
   var defer = libQ.defer()
 
-  exec('/usr/bin/sudo /bin/umount /mnt/USB/' + data, function (error) {
+  if (typeof data !== 'string' || data === '' || data === '.' || data === '..' || data.indexOf('/') >= 0) {
+    self.logger.error('Cannot remove drive: invalid name ' + data)
+    defer.reject(new Error('Invalid drive name'))
+    return defer.promise
+  }
+
+  execFile('/usr/bin/sudo', ['/bin/umount', '/mnt/USB/' + data], function (error, stdout, stderr) {
     if (error !== null) {
       self.pushConsoleMessage(error)
       self.pushToastMessage('error', data, self.getI18nString('SYSTEM.CANNOT_REMOVE_MEDIA') + ': ' + error)

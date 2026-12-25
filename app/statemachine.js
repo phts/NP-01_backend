@@ -1217,6 +1217,8 @@ CoreStateMachine.prototype.stop = function () {
     if (this.currentStatus === 'play') {
       this.currentStatus = 'stop'
       this.currentSeek = 0
+      this.consumeState.status = 'stop'
+
       this.stopPlaybackTimer()
       this.updateTrackBlock()
       this.pushState().fail(this.pushError.bind(this))
@@ -1224,6 +1226,8 @@ CoreStateMachine.prototype.stop = function () {
     } else if (this.currentStatus === 'pause') {
       this.currentStatus = 'stop'
       this.currentSeek = 0
+      this.consumeState.status = 'stop'
+
       this.updateTrackBlock()
       this.stopPlaybackTimer()
       this.pushState().fail(this.pushError.bind(this))
